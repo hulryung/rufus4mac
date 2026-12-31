@@ -35,10 +35,11 @@ struct ContentView: View {
     @State private var targetChanged = false
     @State private var showResult = false
     @State private var showConfirm = false
+    @State private var acknowledgedRisk = false
     @State private var confirmCancellation = false
     @State private var importing = false
     @AppStorage("verifyAfterWrite") private var verifyAfterWrite = true
-    @AppStorage("bypassWin11") private var bypassWin11 = true
+    @AppStorage("bypassWin11") private var bypassWin11 = false
     @AppStorage("winLocalAccount") private var winLocalAccount = false
     @AppStorage("winUsername") private var winUsername = ""
     @AppStorage("winSkipPrivacy") private var winSkipPrivacy = false
@@ -69,6 +70,7 @@ struct ContentView: View {
     @State private var managingCatalogs = false
     @State private var catalogURLText = ""
     @State private var catalogBusy = false
+    @State private var pendingCatalogs: [CatalogCandidate] = []
     @State private var clock = ProgressClock()
     /// Ticks once a second so elapsed time keeps moving between progress callbacks.
     @State private var now = Date()
@@ -263,6 +265,8 @@ struct ContentView: View {
                                 tr("\(disk.devicePath) · \(disk.displaySize) · All existing data will be erased")
                             )
                             .font(.caption).foregroundStyle(.secondary)
+                            Text(volumeSummary(disk)).font(.caption).foregroundStyle(.secondary)
+                            riskWarnings(disk)
                         } else {
                             Text(
                                 tr("Only external drives are listed. Check the name and capacity before continuing.")
@@ -324,6 +328,7 @@ struct ContentView: View {
                                     if winLocalAccount {
                                         TextField(tr("Username"), text: $winUsername)
                                             .textFieldStyle(.roundedBorder)
+                                        blankPasswordWarning
                                     }
                                     DisclosureGroup(tr("Advanced")) {
                                         Toggle(
@@ -340,6 +345,10 @@ struct ContentView: View {
                                 }
                                 .toggleStyle(.checkbox).font(.callout)
                             }
+                            Toggle(tr("Verify after writing (recommended)"), isOn: $verifyAfterWrite)
+                                .toggleStyle(.checkbox)
+                            Text(tr("Reads the finished USB and compares every file with the image. This step takes extra time."))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
 
                     }
@@ -396,6 +405,7 @@ struct ContentView: View {
         .onReceive(formatRunner.$finished.filter { $0 }) { _ in finishReport(phase: formatRunner.phase, error: formatRunner.errorText) }
         .onReceive(driverCopy.$finished.filter { $0 }) { _ in finishReport(phase: driverCopy.phase, error: driverCopy.errorText) }
         .onChange(of: activeRunning) { running in
+            TaskGuard.shared.isBusy = running
             if !running { diskVM.refresh(); driverCopy.refresh() }
             now = Date()
         }
@@ -466,9 +476,14 @@ struct ContentView: View {
                         Text(tr("Adds files to Drivers/. Existing files are kept. Run the installers on your Windows PC."))
                             .foregroundStyle(.secondary)
                     } else if let disk = diskVM.selected {
-                        reviewRow(tr("USB drive"), "\(disk.model) · \(disk.displaySize)\n\(disk.devicePath)")
+                        reviewRow(tr("USB drive"), "\(disk.model) · \(disk.displaySize)\n\(disk.devicePath)\n\(volumeSummary(disk))")
                         Label(tr("All data on the selected USB drive will be erased."), systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
+                        riskWarnings(disk)
+                        if disk.needsExtraConfirmation {
+                            Toggle(tr("I checked this drive. Erase it."), isOn: $acknowledgedRisk)
+                                .toggleStyle(.checkbox)
+                        }
                     }
                     Divider()
                     if formatMode {
@@ -484,9 +499,10 @@ struct ContentView: View {
                             reviewOption(tr("Use this Mac's region & language"), winUseRegion)
                             reviewOption(tr("Disable BitLocker auto-encryption"), winDisableBitLocker)
                             reviewOption(tr("Create local account"), winLocalAccount)
-                            if winLocalAccount { reviewRow(tr("Username"), winUsername.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                            if winLocalAccount { reviewRow(tr("Username"), winUsername.trimmingCharacters(in: .whitespacesAndNewlines)); blankPasswordWarning }
                             reviewOption(tr("Split install.wim without wimlib (experimental)"), useNativeWimSplit)
                             reviewOption(tr("Include drivers on this USB"), includeDrivers)
+                            reviewOption(tr("Verify after writing (recommended)"), verifyAfterWrite)
                         } else {
                             reviewOption(tr("Verify after writing (recommended)"), verifyAfterWrite)
                         }
@@ -509,9 +525,35 @@ struct ContentView: View {
                     startWrite()
                 }
                 .buttonStyle(.borderedProminent).tint(driverMode ? accent : .red)
-                .disabled(!canWrite)
+                .disabled(!canWrite || riskNotAcknowledged)
             }
         }.padding(24).frame(width: 520)
+    }
+
+    private var riskNotAcknowledged: Bool {
+        !driverMode && diskVM.selected?.needsExtraConfirmation == true && !acknowledgedRisk
+    }
+
+    private func volumeSummary(_ disk: DiskInfo) -> String {
+        disk.volumeNames.isEmpty ? tr("No named volumes")
+            : tr("Volumes: \(disk.volumeNames.joined(separator: ", "))")
+    }
+
+    @ViewBuilder
+    private func riskWarnings(_ disk: DiskInfo) -> some View {
+        if disk.isBackupDisk {
+            Label(tr("This drive contains a Time Machine backup. Erasing it deletes the backup."), systemImage: "exclamationmark.octagon.fill")
+                .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        }
+        if disk.isLarge {
+            Label(tr("This is a large drive (\(disk.displaySize)). Make sure that it is not a backup or storage drive."), systemImage: "exclamationmark.triangle.fill")
+                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var blankPasswordWarning: some View {
+        Label(tr("The account is an administrator with a blank password. Set a password after installation."), systemImage: "exclamationmark.triangle")
+            .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
     }
 
     private func reviewRow(_ title: String, _ value: String) -> some View {
@@ -669,6 +711,7 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button {
+                acknowledgedRisk = false
                 showConfirm = true
             } label: {
                 HStack {
@@ -770,7 +813,8 @@ struct ContentView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(entry.name).fontWeight(.medium)
                                     Text(entry.model.modelNumbers).font(.caption).foregroundStyle(.secondary)
-                                    Text(entry.catalogName).font(.caption).foregroundStyle(.secondary)
+                                    Text("\(entry.catalogName) · \(entry.isBuiltIn ? tr("Built in") : tr("Added by you"))")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }.fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                             }
@@ -794,7 +838,8 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(package.displayName).fontWeight(.medium)
                                 Text(package.covers).foregroundStyle(.secondary)
-                                Label(tr("\(DriverLibrary.sizeLabel(package.sizeBytes)) · SHA-256 checked on download"),
+                                Text(tr("Downloads from \(package.downloadHost)")).foregroundStyle(.secondary)
+                                Label(tr("\(DriverLibrary.sizeLabel(package.sizeBytes)) · Must match the SHA-256 in this catalog"),
                                       systemImage: "checkmark.shield").foregroundStyle(.secondary)
                             }.font(.callout).fixedSize(horizontal: false, vertical: true)
                         }
@@ -910,6 +955,33 @@ struct ContentView: View {
             }
         }
         .padding(20).frame(width: 480)
+        .alert(tr("Replace this catalog?"), isPresented: Binding(
+            get: { !pendingCatalogs.isEmpty }, set: { _ in }), presenting: pendingCatalogs.first) { candidate in
+            Button(tr("Cancel"), role: .cancel) { pendingCatalogs.removeAll { $0.id == candidate.id } }
+            Button(tr("Replace"), role: .destructive) {
+                pendingCatalogs.removeAll { $0.id == candidate.id }
+                installCatalog(candidate)
+            }
+        } message: { candidate in
+            Text(tr("\(candidate.catalog.displayName) is already installed. Review these changes:\n\n\(changeSummary(candidate))"))
+        }
+    }
+
+    /// An alert cannot scroll, so show the first lines and the number of the others.
+    private func changeSummary(_ candidate: CatalogCandidate) -> String {
+        guard !candidate.changes.isEmpty else { return tr("No package or model changes.") }
+        let limit = 12
+        let rest = candidate.changes.count - limit
+        return candidate.changes.prefix(limit).joined(separator: "\n") + (rest > 0 ? "\n… +\(rest)" : "")
+    }
+
+    private func installCatalog(_ candidate: CatalogCandidate) {
+        do { try catalogs.install(candidate) } catch { driverError = error.localizedDescription }
+    }
+
+    /// Install a new catalog immediately. Ask first if it replaces one.
+    private func review(_ candidate: CatalogCandidate) {
+        if candidate.replacesExisting { pendingCatalogs.append(candidate) } else { installCatalog(candidate) }
     }
 
     private func importCatalogFile() {
@@ -921,7 +993,7 @@ struct ContentView: View {
         guard panel.runModal() == .OK else { return }
         driverError = nil
         for url in panel.urls {
-            do { try catalogs.addFromFile(url) }
+            do { review(try catalogs.candidate(fromFile: url)) }
             catch { driverError = error.localizedDescription }
         }
     }
@@ -935,7 +1007,7 @@ struct ContentView: View {
         driverError = nil
         Task {
             do {
-                try await catalogs.addFromURL(url)
+                review(try await catalogs.candidate(from: url))
                 catalogURLText = ""
             } catch { driverError = error.localizedDescription }
             catalogBusy = false
@@ -946,7 +1018,7 @@ struct ContentView: View {
         catalogBusy = true
         driverError = nil
         Task {
-            do { try await catalogs.update(c) }
+            do { review(try await catalogs.update(for: c)) }
             catch { driverError = error.localizedDescription }
             catalogBusy = false
         }
@@ -1283,7 +1355,7 @@ struct ContentView: View {
                 ? ["Windows FAT32 / MBR", "bypassWin11=\(bypassWin11)", "localAccount=\(winLocalAccount)",
                    "skipPrivacy=\(winSkipPrivacy)", "useRegion=\(winUseRegion)",
                    "disableBitLocker=\(winDisableBitLocker)", "nativeSplitter=\(useNativeWimSplit)",
-                   "includeDrivers=\(includeDrivers)"]
+                   "includeDrivers=\(includeDrivers)", "verify=\(verifyAfterWrite)"]
                 : ["verify=\(verifyAfterWrite)"]
         }
         if driverMode || (bootableMode && image.isWindows && includeDrivers) {
@@ -1305,21 +1377,23 @@ struct ContentView: View {
             let scheme = FormatOptions.PartitionScheme(rawValue: fmtSchemeRaw) ?? .gpt
             let fs = FormatOptions.FileSystem(rawValue: fmtFSRaw) ?? .exfat
             formatRunner.start(
-                bsdName: disk.bsdName,
+                disk: disk,
                 options: .init(scheme: scheme, fileSystem: fs, label: fmtLabel))
             return
         }
         guard let url = image.imageURL else { return }
         if image.isWindows {
             winWriter.start(
-                isoPath: url.path, bsdName: disk.bsdName,
-                customization: windowsCustomization(),
-                useNativeSplitter: useNativeWimSplit,
-                driverRoot: DriverLibrary.rootURL.path,
-                driverProfiles: includeDrivers ? selectedDrivers.map(\.name).sorted() : [])
+                disk: disk,
+                request: .init(isoPath: url.path, bsdName: disk.bsdName,
+                               customization: windowsCustomization(),
+                               driverRoot: DriverLibrary.rootURL.path,
+                               driverProfiles: includeDrivers ? selectedDrivers.map(\.name).sorted() : [],
+                               verifyContents: verifyAfterWrite),
+                useNativeSplitter: useNativeWimSplit)
         } else if let hash = image.sha256Base64 {
             writer.startWrite(
-                imagePath: url.path, bsdName: disk.bsdName, sha256Base64: hash, verify: verifyAfterWrite)
+                imagePath: url.path, disk: disk, sha256Base64: hash, verify: verifyAfterWrite)
         }
     }
 }

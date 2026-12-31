@@ -16,6 +16,9 @@ public struct DriverPackage: Codable, Sendable, Hashable, Identifiable {
     public let sourcePage: URL?
 
     public var displayName: String { "\(vendor) \(name) \(version)" }
+    public var downloadHost: String { url.host ?? "unknown host" }
+    /// The name of the downloaded file, or nil if the URL does not end with a safe file name.
+    public var fileName: String? { SafeFileName.validated(url.lastPathComponent) }
 }
 
 public struct CatalogModel: Codable, Sendable, Hashable, Identifiable {
@@ -95,6 +98,10 @@ public struct DriverCatalog: Codable, Sendable {
             guard p.url.scheme?.lowercased() == "https" else {
                 try fail("package \(p.id) must be fetched over https, not \(p.url.scheme ?? "nothing")")
             }
+            guard p.url.host?.isEmpty == false else { try fail("package \(p.id) has no download host") }
+            guard p.fileName != nil else {
+                try fail("package \(p.id) has a download URL that does not end with a safe file name")
+            }
             let hash = p.sha256.lowercased()
             guard hash.count == 64, hash.allSatisfy({ $0.isHexDigit }) else {
                 try fail("package \(p.id) has no usable SHA-256 — it could not be verified before being run")
@@ -140,7 +147,7 @@ public enum DriverDownload {
         let got = try sha256(ofFileAt: path)
         guard got.caseInsensitiveCompare(expected) == .orderedSame else {
             throw WimToolError(message: """
-                Checksum mismatch — the download does not match the vendor's published SHA-256 and \
+                Checksum mismatch. The download does not match the SHA-256 in the catalog and \
                 was discarded. Expected \(expected.lowercased()), got \(got).
                 """)
         }

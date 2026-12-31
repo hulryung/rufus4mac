@@ -14,10 +14,19 @@ A catalog names **executables that will be run on a freshly installed machine**.
 from other people, that is the whole of the trust story, so the format requires what makes an entry
 checkable and rufus4mac refuses anything that is missing:
 
-- `url` must be **https**.
+- `url` must be **https**. It must end with a plain file name. The name must not start with a dot or
+  contain `/`, `\` or `:`, also in percent-encoded form.
 - `sha256` must be the publisher's real hash, 64 hex characters. The download is checked against it
   and **discarded on mismatch** — it is never kept, and never run unverified.
-- `sizeBytes` must be present, so the user sees what they are about to fetch.
+- `sizeBytes` must be present, so the user sees what they are about to fetch. A download that
+  is larger is stopped.
+
+The hash comes from the catalog itself. It shows that the file is the one the catalog author chose.
+It does not show that the author is honest. The app shows the download host of each package, so add
+catalogs only from people you trust.
+
+A catalog file must not be larger than 5 MB. The app asks before it replaces an installed catalog,
+and it lists the packages, hosts and models that change.
 
 A catalog that fails validation does not load, and it is reported rather than silently skipped. One
 publisher's broken file does not cost you every other device.

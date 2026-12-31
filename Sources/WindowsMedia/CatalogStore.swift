@@ -25,6 +25,7 @@ public struct CatalogEntry: Sendable, Identifiable, Hashable {
     public let catalogID: String
     public let catalogName: String
     public let model: CatalogModel
+    public let isBuiltIn: Bool
     public var id: String { "\(catalogID)|\(model.name)" }
     public var name: String { model.name }
 }
@@ -72,7 +73,8 @@ public enum CatalogStore {
     public static func entries(in catalogs: [LoadedCatalog]) -> [CatalogEntry] {
         catalogs.flatMap { loaded in
             loaded.catalog.models.map {
-                CatalogEntry(catalogID: loaded.id, catalogName: loaded.name, model: $0)
+                CatalogEntry(catalogID: loaded.id, catalogName: loaded.name, model: $0,
+                             isBuiltIn: loaded.origin == .bundled)
             }
         }
     }
@@ -82,16 +84,15 @@ public enum CatalogStore {
     }
 
     /// Save a catalogue file, validating before it is written so a bad download never lands in the
-    /// folder to fail on every later launch.
+    /// folder to fail on every later launch. This never replaces an installed catalog.
     @discardableResult
     public static func install(data: Data, named suggestedName: String,
                                into userDirectory: String) throws -> String {
-        let catalog = try DriverCatalog.decode(data, source: suggestedName)
-        let base = safeFileName(catalog.name ?? (suggestedName as NSString).deletingPathExtension)
-        try FileManager.default.createDirectory(atPath: userDirectory, withIntermediateDirectories: true)
-        let path = (userDirectory as NSString).appendingPathComponent("\(base).\(fileExtension)")
-        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-        return path
+        let candidate = try prepare(data: data, named: suggestedName, into: userDirectory)
+        guard !candidate.replacesExisting else {
+            throw WimToolError(message: "A catalog named \(candidate.catalog.displayName) is already installed.")
+        }
+        return try commit(candidate)
     }
 
     static func safeFileName(_ raw: String) -> String {

@@ -1,4 +1,5 @@
 import Foundation
+import WimSplit
 
 /// Splits a Windows install.wim into FAT32-sized `.swm` parts.
 ///
@@ -14,6 +15,15 @@ public protocol WimSplitting: Sendable {
     /// Read a written part back far enough to catch one whose tail never reached the device.
     func validatePart(at path: String) throws
 
+    /// Read all parts and compare their contents with the source image.
+    func verifyParts(_ parts: [String], source: String, onRead: (UInt64) -> Void) throws
+
     /// Shown in errors so a failure names the splitter that produced it.
     var name: String { get }
+}
+
+extension WimSplitting {
+    public func verifyParts(_ parts: [String], source: String, onRead: (UInt64) -> Void) throws {
+        try WimSplitter.compare(parts: parts, withSource: source, onRead: onRead)
+    }
 }

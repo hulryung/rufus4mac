@@ -1,4 +1,5 @@
 import Foundation
+import SystemTools
 import WindowsMedia
 
 /// The catalogs rufus4mac offers devices from: the bundled one, plus any the user installed.
@@ -34,30 +35,29 @@ final class CatalogLibrary: ObservableObject {
         problems = result.problems
     }
 
-    func addFromFile(_ url: URL) throws {
-        let data = try Data(contentsOf: url)
-        try CatalogStore.install(data: data, named: url.lastPathComponent, into: Self.rootURL.path)
-        refresh()
+    /// Read a catalog file. This installs nothing. Call `install` with the result.
+    func candidate(fromFile url: URL) throws -> CatalogCandidate {
+        try CatalogStore.prepare(data: Data(contentsOf: url), named: url.lastPathComponent,
+                                 into: Self.rootURL.path)
     }
 
     /// Fetch a catalog and remember where it came from, so it can be updated later.
-    func addFromURL(_ url: URL) async throws {
-        let data = try await fetch(url)
-        // Record the source when the publisher did not, so Update works on any fetched catalog.
-        let stamped = try stampUpdateURL(url, into: data)
-        try CatalogStore.install(data: stamped, named: url.lastPathComponent, into: Self.rootURL.path)
-        refresh()
+    func candidate(from url: URL) async throws -> CatalogCandidate {
+        let data = try stampUpdateURL(url, into: try await fetch(url))
+        return try CatalogStore.prepare(data: data, named: url.lastPathComponent, into: Self.rootURL.path)
     }
 
-    func update(_ loaded: LoadedCatalog) async throws {
+    /// Fetch the new version of an installed catalog. The installed file stays until `install`.
+    func update(for loaded: LoadedCatalog) async throws -> CatalogCandidate {
         guard let source = loaded.catalog.updateURL, let path = loaded.origin.path else {
             throw CatalogLibraryError.notUpdatable
         }
-        let data = try await fetch(source)
-        let stamped = try stampUpdateURL(source, into: data)
-        // Validate before overwriting: a bad update must not replace a working catalog.
-        _ = try DriverCatalog.decode(stamped, source: loaded.name)
-        try stamped.write(to: URL(fileURLWithPath: path), options: .atomic)
+        let data = try stampUpdateURL(source, into: try await fetch(source))
+        return try CatalogStore.prepare(data: data, named: loaded.name, into: Self.rootURL.path, replacing: path)
+    }
+
+    func install(_ candidate: CatalogCandidate) throws {
+        try CatalogStore.commit(candidate)
         refresh()
     }
 
@@ -69,11 +69,10 @@ final class CatalogLibrary: ObservableObject {
 
     private func fetch(_ url: URL) async throws -> Data {
         guard url.scheme?.lowercased() == "https" else { throw CatalogLibraryError.notHTTPS }
-        let (data, response) = try await URLSession.shared.data(from: url)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw CatalogLibraryError.httpStatus(http.statusCode)
-        }
-        return data
+        let (file, _) = try await DownloadClient.download(
+            url, maximumBytes: Int64(CatalogStore.maximumCatalogBytes), progress: { _, _ in })
+        defer { try? FileManager.default.removeItem(at: file) }
+        return try Data(contentsOf: file)
     }
 
     private func stampUpdateURL(_ url: URL, into data: Data) throws -> Data {
@@ -87,13 +86,11 @@ final class CatalogLibrary: ObservableObject {
 
 enum CatalogLibraryError: LocalizedError {
     case notHTTPS, notUpdatable, notACatalog
-    case httpStatus(Int)
     var errorDescription: String? {
         switch self {
         case .notHTTPS: return "Catalogs are fetched over https only."
         case .notUpdatable: return "This catalog does not say where to update from."
         case .notACatalog: return "That file is not a driver catalog."
-        case .httpStatus(let c): return "The server answered \(c). Check the link."
         }
     }
 }

@@ -29,9 +29,16 @@ so the only prompt you should see is a standard authorization (password) dialog.
 13. [ ] Feed a truncated/tampered image or device → verification fails ("data mismatch")
         rather than reporting success.
 
+14. [ ] Leave the authorization prompt open. Replace the USB with a different one. Then authorize.
+        The app reports that the USB changed, and the second USB is not erased.
+15. [ ] Press Command-Q during a write. The app asks before it quits. The close button is disabled.
+16. [ ] Select a drive of 300 GB or more, or a Time Machine drive. The review shows a warning, and
+        the erase button stays disabled until you select the confirmation.
+17. [ ] Select a compressed `.dmg`. The app refuses it and shows the conversion command.
+
 ## Notes
 - The image is read by the **app** (which holds access to the user-picked file) and streamed
-  into `authopen -w /dev/rdiskN`; the device is read back through `authopen` for verification.
+  to a descriptor that `authopen` opens; the device is read back through the same descriptor.
 - `~/Downloads` and other TCC-protected locations work because the app — not a detached
   helper — opens the source file.
 
@@ -43,10 +50,10 @@ Prereqs: a Windows 10/11 ISO, an expendable ≥ 8 GB USB, `wimlib` available (bu
 build, or `brew install wimlib` for a dev run).
 
 1. [ ] Select the Windows ISO → after hashing, the **"Windows install media"** section appears
-       (auto-detected). The "Verify after writing" toggle is hidden for Windows.
-2. [ ] Leave **"Bypass Windows 11 compatibility checks"** on for Win11-incompatible hardware.
+       (auto-detected). Leave "Verify after writing" on.
+2. [ ] Turn **"Bypass Windows 11 compatibility checks"** on (it is off by default) for Win11-incompatible hardware.
 3. [ ] Pick the USB → **Write** → confirm. Watch **Formatting → Copying → Splitting** (only if
-       `install.wim` > 4 GB) → **(Bypassing)** → **Done**. (Formatting via `diskutil` needs no password.)
+       `install.wim` > 4 GB) → **(Bypassing)** → **Verifying** → **Done**. (Formatting via `diskutil` needs no password.)
 4. [ ] Inspect the USB: a FAT32 volume containing `efi/boot/bootx64.efi` and either
        `sources/install.wim` (≤ 4 GB) or `sources/install.swm` (+ `install2.swm`, … when split).
        With bypass on: `sources/appraiserres.dll` is 0 bytes and `autounattend.xml` exists at the root.

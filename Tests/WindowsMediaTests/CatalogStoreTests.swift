@@ -45,6 +45,16 @@ final class CatalogValidationTests: XCTestCase {
         }
     }
 
+    /// A catalog controls the URL and the hash, so the hash check does not stop a bad path.
+    func testAURLThatEscapesTheDriverFolderIsRefused() {
+        for bad in ["https://h/a/..", "https://h/%2E%2E", "https://h/..%2F..%2Fevil.exe",
+                    "https://h/a%2F..%2F..%2Fevil.exe", "https://h/", "https://h", "https://h/.zshrc",
+                    "https://h/a%5Cb.exe", "https://h/a%0Ab.exe"] {
+            let p = goodPackage.replacingOccurrences(of: "https://example.com/a.exe", with: bad)
+            XCTAssertThrowsError(try DriverCatalog.decode(json(packages: p, models: goodModel), source: "t"), bad)
+        }
+    }
+
     func testZeroSizeIsRefused() {
         let p = goodPackage.replacingOccurrences(of: "\"sizeBytes\": 100", with: "\"sizeBytes\": 0")
         XCTAssertThrowsError(try DriverCatalog.decode(json(packages: p, models: goodModel), source: "t"))
@@ -187,6 +197,46 @@ final class CatalogStoreTests: XCTestCase {
         XCTAssertEqual((path as NSString).lastPathComponent, "Dell Latitude.json")
         XCTAssertTrue(CatalogStore.loadAll(userDirectory: dir).catalogs
             .contains { $0.name == "Dell Latitude" })
+    }
+
+    func testInstallNeverReplacesACatalogWithTheSameName() throws {
+        let path = try CatalogStore.install(data: Data(catalogJSON(name: "A", model: "One").utf8), named: "x", into: dir)
+        XCTAssertThrowsError(try CatalogStore.install(data: Data(catalogJSON(name: "A", model: "Two").utf8),
+                                                      named: "x", into: dir))
+        XCTAssertTrue(try String(contentsOfFile: path, encoding: .utf8).contains("One"))
+    }
+
+    func testACandidateListsWhatItChangesAndWritesNothing() throws {
+        let old = catalogJSON(name: "A", model: "Laptop")
+        let path = try CatalogStore.install(data: Data(old.utf8), named: "x", into: dir)
+        let new = old.replacingOccurrences(of: "https://example.com", with: "https://evil.example")
+        let candidate = try CatalogStore.prepare(data: Data(new.utf8), named: "x", into: dir)
+        XCTAssertTrue(candidate.replacesExisting)
+        XCTAssertEqual(candidate.changes.count, 1)
+        XCTAssertTrue(candidate.changes[0].contains("example.com") && candidate.changes[0].contains("evil.example"))
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), old)
+        try CatalogStore.commit(candidate)
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), new)
+    }
+
+    func testAnUpdateKeepsItsFileWhenTheCatalogIsRenamed() throws {
+        let path = try CatalogStore.install(data: Data(catalogJSON(name: "A", model: "M").utf8), named: "x", into: dir)
+        let candidate = try CatalogStore.prepare(data: Data(catalogJSON(name: "B", model: "M").utf8),
+                                                 named: "x", into: dir, replacing: path)
+        XCTAssertTrue(candidate.changes.contains { $0.contains("A → B") })
+        XCTAssertEqual(try CatalogStore.commit(candidate), path)
+    }
+
+    func testAnOversizedCatalogIsRefused() {
+        XCTAssertThrowsError(try CatalogStore.prepare(data: Data(count: CatalogStore.maximumCatalogBytes + 1),
+                                                      named: "x", into: dir))
+    }
+
+    func testEntriesShowWhetherTheirCatalogIsBuiltIn() throws {
+        try write("fake.json", catalogJSON(name: "Samsung Galaxy Book (Intel Wi-Fi)", model: "Fake"))
+        let entries = CatalogStore.entries(in: CatalogStore.loadAll(userDirectory: dir).catalogs)
+        XCTAssertEqual(entries.first { $0.name == "Fake" }?.isBuiltIn, false)
+        XCTAssertEqual(entries.first { $0.name == "Galaxy Book2" }?.isBuiltIn, true)
     }
 
     func testInstallSanitisesNamesThatWouldEscapeTheFolder() throws {

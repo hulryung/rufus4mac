@@ -33,14 +33,34 @@ final class ImageSelection: ObservableObject {
 
         // Detect Windows first (cheap: mount + check a few paths). The Windows path
         // doesn't need a source hash, so skip the expensive full-image SHA for it.
-        let detected: Bool = await Task.detached {
+        enum Detection { case windows, other, failed(String) }
+        let detected: Detection = await Task.detached {
+            do {
+                switch try ImageFormat.problem(at: url) {
+                case .compressedDiskImage:
+                    return .failed("This is a macOS disk image container. A direct copy will not start a computer. Convert it to a raw image first: hdiutil convert image.dmg -format UDTO -o image")
+                case .encryptedDiskImage:
+                    return .failed("This disk image is encrypted. Choose an image that is not encrypted.")
+                case nil: break
+                }
+            } catch { return .failed("Could not read this image. Choose an accessible image file and try again.") }
             let inspector = ISOInspector(runner: SystemProcessRunner())
-            guard let info = try? inspector.mountAndInspect(isoPath: url.path) else { return false }
-            defer { inspector.detach(mountPoint: info.mountPoint) }
-            return info.isWindows
+            if let info = try? inspector.mountAndInspect(isoPath: url.path) {
+                defer { inspector.detach(mountPoint: info.mountPoint) }
+                return info.isWindows ? .windows : .other
+            }
+            // macOS cannot mount many Linux images, and a direct copy is correct for them.
+            // A Windows image uses UDF, and a direct copy of it does not start a computer.
+            if (try? ImageFormat.hasUDF(at: url)) == true {
+                return .failed("macOS could not open this image. It can be a damaged Windows installer. Eject any open copy of the image, or download it again.")
+            }
+            return .other
         }.value
-        isWindows = detected
-        guard !detected else { sha256Base64 = nil; return }
+        switch detected {
+        case .failed(let message): errorText = message; return
+        case .windows: isWindows = true; return
+        case .other: break
+        }
 
         let base64: String? = await Task.detached {
             guard let src = try? FileImageSource(url: url) else { return nil }

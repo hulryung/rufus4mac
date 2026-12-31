@@ -20,6 +20,8 @@ final class DriverLibrary: ObservableObject {
         return base.appendingPathComponent("rufus4mac/Drivers", isDirectory: true)
     }()
 
+    /// FAT32 cannot store a larger file.
+    private static let maximumLinkBytes: Int64 = 4 * 1024 * 1024 * 1024 - 1
     private static let selectionKey = "selectedDriverProfiles"
 
     init() {
@@ -73,12 +75,14 @@ final class DriverLibrary: ObservableObject {
                  retrying: @escaping @Sendable (Int) -> Void = { _ in }) async throws {
         let name = Self.sanitize(model)
         guard !name.isEmpty else { throw DriverLibraryError.emptyName }
-        let existing = Self.rootURL.appendingPathComponent(name).appendingPathComponent(package.url.lastPathComponent)
-        if (try? await verifyDownload(existing, sha256: package.sha256)) != nil {
+        let dir = Self.rootURL.appendingPathComponent(name, isDirectory: true)
+        let dst = try SafeFileName.destination(for: package.url.lastPathComponent, in: dir)
+        if (try? await verifyDownload(dst, sha256: package.sha256)) != nil {
             try Task.checkCancellation()
             selected.insert(name); persist(); refresh(); progress(1, 1); return
         }
-        let (temp, response) = try await DownloadClient.download(package.url, progress: progress, retrying: retrying)
+        let (temp, response) = try await DownloadClient.download(
+            package.url, maximumBytes: Int64(clamping: package.sizeBytes), progress: progress, retrying: retrying)
         defer { try? FileManager.default.removeItem(at: temp) }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: temp)
@@ -91,9 +95,7 @@ final class DriverLibrary: ObservableObject {
             throw error
         }
         try Task.checkCancellation()
-        let dir = Self.rootURL.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dst = dir.appendingPathComponent(package.url.lastPathComponent)
         try commitDownload(temp, to: dst)
         progress(1, 1)
         selected.insert(name)
@@ -112,10 +114,11 @@ final class DriverLibrary: ObservableObject {
                  retrying: @escaping @Sendable (Int) -> Void = { _ in }) async throws {
         let name = Self.sanitize(model)
         guard !name.isEmpty else { throw DriverLibraryError.emptyName }
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+        guard url.scheme?.lowercased() == "https" else {
             throw DriverLibraryError.badURL
         }
-        let (temp, response) = try await DownloadClient.download(url, progress: progress, retrying: retrying)
+        let (temp, response) = try await DownloadClient.download(
+            url, maximumBytes: Self.maximumLinkBytes, progress: progress, retrying: retrying)
         defer { try? FileManager.default.removeItem(at: temp) }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: temp)
@@ -123,13 +126,12 @@ final class DriverLibrary: ObservableObject {
         }
         // Content-Disposition when the server offers one, else the URL's own last component.
         var filename = response.suggestedFilename ?? url.lastPathComponent
-        filename = (filename as NSString).lastPathComponent
-        if filename.isEmpty || filename == "/" || filename == "." || filename == ".." { filename = "driver.bin" }
+        filename = SafeFileName.validated((filename as NSString).lastPathComponent) ?? "driver.bin"
 
         try Task.checkCancellation()
         let dir = Self.rootURL.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dst = dir.appendingPathComponent(filename)
+        let dst = try SafeFileName.destination(for: filename, in: dir)
         try commitDownload(temp, to: dst)
         progress(1, 1)
         selected.insert(name)
@@ -183,7 +185,7 @@ enum DriverLibraryError: LocalizedError {
         switch self {
         case .volumeUnavailable: return "The selected USB is no longer mounted or writable. Reconnect it and refresh the list."
         case .emptyName: return "Enter a name for the model."
-        case .badURL: return "Enter an http or https link to the driver file."
+        case .badURL: return "Enter an https link to the driver file."
         case .httpStatus(let code): return "The server answered \(code). Check the link."
         }
     }

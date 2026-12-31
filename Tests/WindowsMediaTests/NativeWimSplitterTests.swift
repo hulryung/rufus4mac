@@ -6,7 +6,7 @@ import SystemTools
 /// `copyAndSplit`'s post-write verification works without shelling out to wimlib at all.
 final class NativeWimSplitterTests: XCTestCase {
     private func imagex() throws -> String {
-        guard let p = WimTool.locateImagex(bundledDir: nil) else {
+        guard let p = ProcessInfo.processInfo.environment["RUFUS_WIMLIB"] ?? WimTool.locateImagex(bundledDir: nil, allowHomebrew: true) else {
             throw XCTSkip("wimlib-imagex not installed")
         }
         return p

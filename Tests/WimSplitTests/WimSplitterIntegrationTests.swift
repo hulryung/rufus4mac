@@ -7,7 +7,7 @@ import XCTest
 final class WimSplitterIntegrationTests: XCTestCase {
     private var imagex: String {
         get throws {
-            for p in ["/opt/homebrew/bin/wimlib-imagex", "/usr/local/bin/wimlib-imagex"]
+            for p in [ProcessInfo.processInfo.environment["RUFUS_WIMLIB"] ?? "", "/opt/homebrew/bin/wimlib-imagex", "/usr/local/bin/wimlib-imagex"]
             where FileManager.default.isExecutableFile(atPath: p) { return p }
             throw XCTSkip("wimlib-imagex not installed")
         }
@@ -199,7 +199,7 @@ final class WimSplitterIntegrationTests: XCTestCase {
 final class ValidatePartTests: XCTestCase {
     private var imagex: String {
         get throws {
-            for p in ["/opt/homebrew/bin/wimlib-imagex", "/usr/local/bin/wimlib-imagex"]
+            for p in [ProcessInfo.processInfo.environment["RUFUS_WIMLIB"] ?? "", "/opt/homebrew/bin/wimlib-imagex", "/usr/local/bin/wimlib-imagex"]
             where FileManager.default.isExecutableFile(atPath: p) { return p }
             throw XCTSkip("wimlib-imagex not installed")
         }

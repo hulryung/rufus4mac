@@ -146,6 +146,33 @@ final class WindowsUSBWriterTests: XCTestCase {
                                                usbMountPoint: usb.path, skipping: nil))
     }
 
+    /// A link in an image can point to a file on this Mac.
+    func testAnImageWithALinkIsRefused() throws {
+        let fm = FileManager.default
+        for target in ["/etc/hosts", "/no/such/file", "/tmp"] {
+            let iso = fm.temporaryDirectory.appendingPathComponent("m-\(UUID().uuidString)")
+            try fm.createDirectory(at: iso.appendingPathComponent("sources"), withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: iso) }
+            try fm.createSymbolicLink(atPath: iso.appendingPathComponent("sources/appraiserres.dll").path,
+                                      withDestinationPath: target)
+            XCTAssertThrowsError(try WindowsUSBWriter.fileList(root: iso.path), target) {
+                XCTAssertTrue("\($0)".contains("sources/appraiserres.dll"), "\($0)")
+            }
+        }
+    }
+
+    func testPartsAreInNumericOrder() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("p-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        for name in ["install10.swm", "install2.swm", "install.swm", "boot.wim"] {
+            try Data().write(to: dir.appendingPathComponent(name))
+        }
+        XCTAssertEqual(WindowsUSBWriter.splitParts(in: dir.path).map { ($0 as NSString).lastPathComponent },
+                       ["install.swm", "install2.swm", "install10.swm"])
+    }
+
     func testFormatUsesMBRSoTheUSBGetsNoEFISystemPartition() throws {
         let fake = FakeRunner()
         let writer = WindowsUSBWriter(runner: fake,

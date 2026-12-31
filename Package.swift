@@ -21,7 +21,8 @@ let package = Package(
         .target(name: "RufusCore"),
         .target(name: "DiskDiscovery"),
         .target(name: "TestSupport"),
-        .target(name: "SystemTools"),
+        .target(name: "DescriptorPassing"),
+        .target(name: "SystemTools", dependencies: ["DescriptorPassing"]),
         .target(name: "WindowsMedia", dependencies: ["SystemTools", "WimSplit"],
                 resources: [.process("Resources")]),
         .target(name: "DiskFormat", dependencies: ["SystemTools"]),
@@ -29,9 +30,9 @@ let package = Package(
         .target(name: "WimSplit", exclude: ["LICENSE", "README.md"]),
         .testTarget(name: "DiskFormatTests", dependencies: ["DiskFormat"]),
         .testTarget(name: "RufusCoreTests", dependencies: ["RufusCore", "TestSupport", "DiskDiscovery"]),
-        .testTarget(name: "DiskDiscoveryTests", dependencies: ["DiskDiscovery"]),
-        .testTarget(name: "SystemToolsTests", dependencies: ["SystemTools"]),
-        .testTarget(name: "WindowsMediaTests", dependencies: ["WindowsMedia", "SystemTools"]),
+        .testTarget(name: "DiskDiscoveryTests", dependencies: ["DiskDiscovery", "TestSupport"]),
+        .testTarget(name: "SystemToolsTests", dependencies: ["SystemTools", "DescriptorPassing", "TestSupport"]),
+        .testTarget(name: "WindowsMediaTests", dependencies: ["WindowsMedia", "SystemTools", "TestSupport"]),
         .testTarget(name: "WimSplitTests", dependencies: ["WimSplit"]),
     ]
 )

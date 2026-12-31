@@ -1,5 +1,6 @@
 import Foundation
 import SystemTools
+import CryptoKit
 
 public final class WindowsUSBWriter {
     let runner: ProcessRunner
@@ -39,10 +40,13 @@ public final class WindowsUSBWriter {
 
     /// Copy ISO contents to the mounted USB, splitting install.wim when oversized.
     /// `progress(phase, fraction)`; phases: "copying" then (if split) "splitting".
+    /// Returns a manifest with the hash of every byte that was read from the image.
+    @discardableResult
     public func copyAndSplit(mountedISORoot: String, usbMountPoint: String,
                              installImageRelPath: String, installImageSizeBytes: UInt64,
-                             progress: (String, Double) -> Void) throws {
+                             progress: (String, Double) -> Void) throws -> ContentManifest {
         try Task.checkCancellation()
+        var manifest = ContentManifest()
         let fm = FileManager.default
         let willSplit = installImageSizeBytes > splitThreshold
             && installImageRelPath.hasSuffix("install.wim")
@@ -66,7 +70,7 @@ public final class WindowsUSBWriter {
             try fm.createDirectory(atPath: (dst as NSString).deletingLastPathComponent,
                                    withIntermediateDirectories: true)
             do {
-                try Self.copyFile(from: (mountedISORoot as NSString).appendingPathComponent(e.rel),
+                manifest.files[e.rel] = try Self.copyFile(from: (mountedISORoot as NSString).appendingPathComponent(e.rel),
                                   to: dst, size: e.size) { moved in
                     done += moved
                     progress("copying", total == 0 ? 1 : Double(done) / Double(total))
@@ -93,7 +97,9 @@ public final class WindowsUSBWriter {
             try Task.checkCancellation()
             try verifySplit(outDir: outDir, sourceSizeBytes: installImageSizeBytes)
             progress("splitting", 1)
+            manifest.splitImageRelPath = installImageRelPath
         }
+        return manifest
     }
 
     /// Check every copied file arrived at its full size. Same reasoning as `verifySplit`: a USB
@@ -128,9 +134,7 @@ public final class WindowsUSBWriter {
     /// far below that means the write was cut short.
     func verifySplit(outDir: String, sourceSizeBytes: UInt64) throws {
         let fm = FileManager.default
-        let parts = ((try? fm.contentsOfDirectory(atPath: outDir)) ?? [])
-            .filter { $0.hasPrefix("install") && $0.hasSuffix(".swm") }
-            .sorted()
+        let parts = Self.splitParts(in: outDir).map { ($0 as NSString).lastPathComponent }
         guard !parts.isEmpty else {
             throw WimToolError(message: "Splitting install.wim produced no .swm parts on the USB.")
         }
@@ -154,40 +158,49 @@ public final class WindowsUSBWriter {
         }
     }
 
-    /// Files this size or larger are copied in chunks so progress moves while they are in flight.
+    /// Full paths of `install.swm`, `install2.swm` and so on, in part order.
+    static func splitParts(in folder: String) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])
+            .filter { $0.hasPrefix("install") && $0.hasSuffix(".swm") }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { (folder as NSString).appendingPathComponent($0) }
+    }
+
+    /// A file larger than this reports progress more than one time.
     static let chunkedCopyThreshold: UInt64 = 16 << 20
     static let copyChunkSize = 4 << 20
 
-    /// Copy one file, reporting bytes as they move.
+    /// Copy one file, report bytes as they move, and return the hash of the source bytes.
     ///
     /// `FileManager.copyItem` reports nothing until it returns, and a Windows ISO is mostly one
-    /// enormous file — `install.wim` is often ~90% of the bytes. Copying it with `copyItem` holds
-    /// the progress bar still for minutes and then jumps it most of the way in one step, which
-    /// reads as a hang. Large files therefore move in chunks; small ones are not worth the
-    /// bookkeeping and go through `copyItem` as before.
+    /// enormous file. `install.wim` is often about 90% of the bytes. Copying it with `copyItem`
+    /// holds the progress bar still for minutes, which looks like a hang.
+    /// An existing item at the destination is removed first, so the copy never writes through a link.
+    @discardableResult
     static func copyFile(from src: String, to dst: String, size: UInt64,
-                         onCopied: (UInt64) -> Void) throws {
+                         onCopied: (UInt64) -> Void) throws -> ContentManifest.Record {
         try Task.checkCancellation()
         let fm = FileManager.default
-        guard size >= chunkedCopyThreshold else {
-            try fm.copyItem(atPath: src, toPath: dst)
-            onCopied(size)
-            return
-        }
-        if fm.fileExists(atPath: dst) { try fm.removeItem(atPath: dst) }
+        if (try? fm.attributesOfItem(atPath: dst)) != nil { try fm.removeItem(atPath: dst) }
+        let input = try FileHandle(forReadingFrom: URL(fileURLWithPath: src))
+        defer { try? input.close() }
         guard fm.createFile(atPath: dst, contents: nil) else {
             throw WimToolError(message: "could not create \(dst)")
         }
-        let input = try FileHandle(forReadingFrom: URL(fileURLWithPath: src))
-        defer { try? input.close() }
         let output = try FileHandle(forWritingTo: URL(fileURLWithPath: dst))
         defer { try? output.close() }
-        while true {
+        var hasher = SHA256()
+        var copied: UInt64 = 0
+        while try autoreleasepool(invoking: {
             try Task.checkCancellation()
-            guard let chunk = try input.read(upToCount: copyChunkSize), !chunk.isEmpty else { break }
+            guard let chunk = try input.read(upToCount: copyChunkSize), !chunk.isEmpty else { return false }
             try output.write(contentsOf: chunk)
+            hasher.update(data: chunk)
+            copied += UInt64(chunk.count)
             onCopied(UInt64(chunk.count))
-        }
+            return true
+        }) {}
+        return .init(size: copied, sha256: Data(hasher.finalize()))
     }
 
     struct Entry { let rel: String; let size: UInt64 }
@@ -208,17 +221,22 @@ public final class WindowsUSBWriter {
     /// Recursively list files (relative paths) and sizes under `root`, skipping the boot catalog.
     /// The exclusion happens here so the file is left out of the byte total and of `verifyCopy`
     /// too, not just the copy loop.
+    /// An image that contains a link is refused. A link can point to a file on this Mac, and a
+    /// Windows image has no use for one.
     static func fileList(root: String) throws -> [Entry] {
         let fm = FileManager.default
         guard let en = fm.enumerator(atPath: root) else { return [] }
         var out: [Entry] = []
         for case let rel as String in en {
             let full = (root as NSString).appendingPathComponent(rel)
-            var isDir: ObjCBool = false
-            fm.fileExists(atPath: full, isDirectory: &isDir)
-            if isDir.boolValue { continue }
             if isBootCatalog(rel) { continue }
-            let size = ((try? fm.attributesOfItem(atPath: full))?[.size] as? NSNumber)?.uint64Value ?? 0
+            let attributes = try fm.attributesOfItem(atPath: full)
+            let type = attributes[.type] as? FileAttributeType
+            if type == .typeDirectory { continue }
+            guard type == .typeRegular else {
+                throw WimToolError(message: "The image contains \(rel), which is a link or a special file. This image is not supported.")
+            }
+            let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
             out.append(Entry(rel: rel, size: size))
         }
         return out
