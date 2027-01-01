@@ -28,6 +28,8 @@ LIB=$(otool -L "$DEST/wimlib-imagex" | awk '/libwim/{print $1; exit}')
 cp "$LIB" "$DEST/"
 BASE=$(basename "$LIB")
 install_name_tool -change "$LIB" "@executable_path/$BASE" "$DEST/wimlib-imagex"
+# The library also records its own path. Do not publish a folder name of the build Mac.
+install_name_tool -id "@executable_path/$BASE" "$DEST/$BASE"
 # A release must run on the oldest macOS that the app supports.
 if [ -n "${WIMLIB_PREFIX:-}" ]; then
   for FILE in "$DEST/wimlib-imagex" "$DEST/$BASE"; do
