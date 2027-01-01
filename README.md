@@ -12,7 +12,7 @@ a PC that cannot get online yet.
 
 [Website](https://hulryung.github.io/rufus4mac/) ·
 [Download the latest release](https://github.com/hulryung/rufus4mac/releases/latest) ·
-[Release notes](https://github.com/hulryung/rufus4mac/releases/tag/v0.6.0) ·
+[Release notes](https://github.com/hulryung/rufus4mac/releases/tag/v0.7.0) ·
 [Build from source](docs/ARCHITECTURE.md#build--test)
 
 ## Install
@@ -28,6 +28,24 @@ background daemon, or Full Disk Access grant is needed to use the release.
 Intel Macs are not supported by this prebuilt DMG. An Intel build from source needs a matching
 Intel build of wimlib. The architecture of the **Mac running the app** is separate from the PC
 that will use the USB: choose installation media and drivers appropriate for that PC.
+
+## What's new in 0.7.0
+
+- **Windows 11 bypass is now off by default.** If you install on a PC that does not meet the Windows 11
+  requirements, turn on **Bypass Windows 11 compatibility checks** under **Windows setup preferences**.
+  Saved presets keep their own setting.
+- **Full check for Windows USBs:** **Verify after writing** now reads the USB back and compares every file
+  with the ISO. It is on by default and takes extra time.
+- **Safer erasing:** volume names are shown, drives of 300 GB or more and Time Machine drives need an extra
+  confirmation, and the disk is checked again immediately before the erase.
+- **Security fixes:** a driver catalog can no longer save a file outside the driver library, and a Windows
+  image that contains links is refused.
+- **Stability:** declining the password prompt is now a normal error. The Mac stays awake during a task, and
+  the app asks before it quits.
+- **Stricter inputs:** driver links must use https, compressed or encrypted disk images are refused, and the
+  app asks before a catalog replaces an installed one.
+
+Thanks to [@shoon](https://github.com/shoon) for this release's changes.
 
 ## What's new in 0.6.0
 
