@@ -12,7 +12,7 @@
 #   2. A notarytool keychain profile named "rufus4mac-notary":
 #        xcrun notarytool store-credentials rufus4mac-notary \
 #          --apple-id "<your-apple-id>" --team-id XGJ87M8ZZR --password "<app-specific-pw>"
-#   3. xcodegen + Xcode 26 installed.
+#   3. Xcode 26 or later, and: brew install xcodegen pkgconf
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
