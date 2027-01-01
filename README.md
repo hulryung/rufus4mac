@@ -42,6 +42,8 @@ that will use the USB: choose installation media and drivers appropriate for tha
   image that contains links is refused.
 - **Stability:** declining the password prompt is now a normal error. The Mac stays awake during a task, and
   the app asks before it quits.
+- **Older macOS versions:** the bundled wimlib is now built for macOS 13 and later. In 0.6.0 it was built for
+  macOS 26, although the app itself supports macOS 13.
 - **Stricter inputs:** driver links must use https, compressed or encrypted disk images are refused, and the
   app asks before a catalog replaces an installed one.
 

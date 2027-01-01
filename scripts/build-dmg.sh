@@ -2,7 +2,7 @@
 #
 # Build, Developer ID–sign, notarize, and staple a distributable rufus4mac DMG.
 #
-# Release build for Apple Silicon. The bundled Homebrew wimlib must match arm64.
+# Release build for Apple Silicon. wimlib is built from source for macOS 13.
 # Signing and notarization require the keychain credentials listed below.
 #
 # Prerequisites
@@ -43,7 +43,8 @@ xcodebuild -project rufus4mac.xcodeproj -scheme RufusApp -configuration Release 
 cp -R "$DERIVED/Build/Products/Release/RufusApp.app" "$APP"
 
 echo "==> Bundling wimlib-imagex"
-bash scripts/bundle-wimlib.sh "$APP/Contents/Resources/wimlib"
+bash scripts/build-wimlib.sh "$BUILD_DIR/wimlib"
+WIMLIB_PREFIX="$PWD/$BUILD_DIR/wimlib" bash scripts/bundle-wimlib.sh "$APP/Contents/Resources/wimlib"
 
 # Sign inside-out: the bundled wimlib binary + dylib were mutated by install_name_tool
 # (which invalidates their signatures), so they MUST be re-signed individually with the
