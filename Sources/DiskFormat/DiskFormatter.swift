@@ -1,9 +1,10 @@
 import Foundation
 import SystemTools
 
-public struct DiskFormatError: Error, CustomStringConvertible {
+public struct DiskFormatError: LocalizedError, CustomStringConvertible {
     public let message: String
     public var description: String { message }
+    public var errorDescription: String? { message }
 }
 
 /// Quick-formats a whole disk via `diskutil eraseDisk`. No `sudo` needed for removable media.

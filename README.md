@@ -110,8 +110,8 @@ and keeps it instead of silently replacing it.
 
 During image writing, Windows media creation or driver copying, use **Cancel task…** and review
 its confirmation. Keep the USB connected until the task stops. Copying and verification check
-for cancellation between chunks; a running format or WIM split finishes before cancellation
-continues. Format-only tasks cannot be interrupted from the app.
+for cancellation between chunks; a running format, WIM split or wimlib check finishes before
+cancellation continues. Format-only tasks cannot be interrupted from the app.
 
 A cancelled media-creation task can leave an incomplete USB: eject it in Finder and recreate the
 media before using it. Cancelling **Add drivers** preserves existing USB files and removes unfinished
@@ -127,7 +127,11 @@ before retrying, because the app will not overwrite an existing model folder.
 | **Add drivers** | Copy driver installers onto a mounted USB | Keeps existing files; refuses conflicting model folders |
 
 **Before creating or formatting a USB, back up its contents and check the device name and capacity.**
-The target lists exclude internal/system disks. You still choose the external disk yourself.
+The target lists exclude internal/system disks and disk images. You still choose the external disk
+yourself. The app shows the volume names on the disk. It asks for an extra confirmation if the disk
+is 300 GB or larger, or if it contains a Time Machine backup.
+
+The app keeps the Mac awake while a task runs. It asks before it quits during a task.
 
 ## Create a bootable USB
 
@@ -142,11 +146,14 @@ The target lists exclude internal/system disks. You still choose the external di
 
 Windows ISOs are detected automatically. rufus4mac creates **MBR/FAT32** install media for UEFI
 boot, copies the installation files, and splits oversized `install.wim` files into `.swm` parts.
-It checks copied file sizes and split parts before reporting success, then ejects the USB.
+It checks copied file sizes and split parts, then ejects the USB. Keep **Verify after writing**
+enabled to also read the USB back and compare the contents of every file with the ISO.
+
+The app supports images for x64, ARM64 and 32-bit x86 PCs. It refuses an image that contains links.
 
 Expand **Windows setup preferences** to configure:
 
-- Windows 11 compatibility-check bypasses.
+- Windows 11 compatibility-check bypasses. This option is off by default.
 - Skipping privacy questions.
 - Regional settings based on this Mac; the installation language follows the ISO.
 - Disabling automatic BitLocker encryption.
@@ -161,6 +168,9 @@ experimental: it has automated compatibility checks but still needs a real Windo
 validation. Leave it off for the standard workflow.
 
 ### Linux and other disk images
+
+A `.dmg` file is often a compressed container, and a direct copy of it cannot start a computer.
+The app refuses such a file and shows the command that converts it to a raw image.
 
 Other images are written byte-for-byte. Keep **Verify after writing** enabled to read the result
 back and compare its SHA-256 with the source. Verification takes additional time.
@@ -193,9 +203,9 @@ splitting, and verification have different speeds, so the percentage can restart
 
 | Library action | What it does |
 |---|---|
-| **From catalog…** | Downloads the selected model's packages and checks the publisher-provided SHA-256 |
+| **From catalog…** | Downloads the selected model's packages and checks the SHA-256 in the catalog |
 | **More → From files…** | Imports local installers or whole extracted driver folders |
-| **More → From link…** | Downloads a file from a supplied link into a named model folder |
+| **More → From link…** | Downloads a file from an https link into a named model folder |
 | **Show in Finder** | Opens the library so you can inspect its files |
 
 Downloads show transferred bytes and a percentage when the server provides a total size. Use
@@ -229,7 +239,8 @@ Book entry. It carries an Intel Wi-Fi package; it is **not a complete Samsung dr
 Snapdragon/Qualcomm models such as Galaxy Book Go and Galaxy Book4 Edge are not covered by that package.
 
 Use **From catalog… → Manage catalogs…** to add JSON catalogs from a file or HTTPS URL, update them,
-or remove user-added catalogs. Search matches model names, model numbers, and catalog names. Model
+or remove user-added catalogs. If a catalog replaces an installed one, the app shows the changes and
+asks first. The model list shows if a catalog is built in or added by you. Search matches model names, model numbers, and catalog names. Model
 lists and package details adapt to the file's contents; no model-specific UI changes are required.
 Invalid catalogs are reported while valid ones remain available.
 

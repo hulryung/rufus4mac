@@ -4,7 +4,7 @@ import SystemTools
 
 final class WimSplitIntegrationTests: XCTestCase {
     func testRealSplitProducesMultipleParts() throws {
-        guard let imagex = WimTool.locateImagex(bundledDir: nil) else {
+        guard let imagex = (ProcessInfo.processInfo.environment["RUFUS_WIMLIB"] ?? WimTool.locateImagex(bundledDir: nil, allowHomebrew: true)) else {
             throw XCTSkip("wimlib-imagex not installed")
         }
         let fm = FileManager.default

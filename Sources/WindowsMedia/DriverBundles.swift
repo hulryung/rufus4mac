@@ -63,6 +63,9 @@ public enum DriverStore {
             var isDir: ObjCBool = false
             let full = (dir as NSString).appendingPathComponent(rel)
             guard fm.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue else { continue }
+            // A link has no use on a Windows PC, and FAT32 cannot store it.
+            guard (try? fm.attributesOfItem(atPath: full))?[.type] as? FileAttributeType == .typeRegular
+            else { continue }
             out.append(rel)
         }
         return out.sorted { $0.localizedStandardCompare($1) == .orderedAscending }

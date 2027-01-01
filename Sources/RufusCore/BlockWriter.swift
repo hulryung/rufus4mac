@@ -46,6 +46,9 @@ public final class DeviceBlockWriter: BlockWriter, @unchecked Sendable {
         self.fd = fd
     }
 
+    /// Take ownership of an open descriptor. `finish()` closes it.
+    public init(fileDescriptor: Int32) { self.fd = fileDescriptor }
+
     public func write(_ data: Data) throws {
         guard !data.isEmpty else { return }
         try data.withUnsafeBytes { raw in
@@ -53,7 +56,10 @@ public final class DeviceBlockWriter: BlockWriter, @unchecked Sendable {
             let base = raw.bindMemory(to: UInt8.self).baseAddress!
             while written < data.count {
                 let n = Foundation.write(fd, base + written, data.count - written)
-                if n < 0 { throw WriteError.writeFailed(errno: errno) }
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw WriteError.writeFailed(errno: errno)
+                }
                 if n == 0 { throw WriteError.shortWrite(expected: data.count, actual: written) }
                 written += n
             }
@@ -63,7 +69,8 @@ public final class DeviceBlockWriter: BlockWriter, @unchecked Sendable {
     public func finish() throws {
         guard !closed else { return }
         closed = true
-        if fsync(fd) != 0 {
+        // Some raw devices do not support fsync. Their writes do not use the buffer cache.
+        if fsync(fd) != 0, ![ENOTTY, EINVAL, ENOTSUP].contains(errno) {
             let e = errno
             close(fd)
             throw WriteError.writeFailed(errno: e)

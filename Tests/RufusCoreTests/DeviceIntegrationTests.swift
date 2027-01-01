@@ -29,6 +29,29 @@ final class DeviceIntegrationTests: XCTestCase {
                                            progress: { _ in }))
     }
 
+    /// The app gets one descriptor from authopen. It writes through a copy and reads the original back.
+    func testWriteAndVerifyThroughOneDescriptor() throws {
+        let payload = Data((0..<2_000_001).map { UInt8($0 % 251) })
+        let imageURL = FileManager.default.temporaryDirectory.appendingPathComponent("fd-\(UUID().uuidString).img")
+        try payload.write(to: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let device = try HdiutilDevice(sizeMB: 16)
+        defer { device.detach() }
+        let descriptor = open(device.bsdRawPath, O_RDWR)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        let reader = try DeviceBlockReader(fileDescriptor: descriptor)
+        defer { reader.close() }
+        let source = try FileImageSource(url: imageURL); defer { source.close() }
+        let engine = WriteEngine()
+        try engine.write(source: source, to: DeviceBlockWriter(fileDescriptor: dup(descriptor)),
+                         isCancelled: { false }, progress: { _ in })
+        let hashed = try FileImageSource(url: imageURL); defer { hashed.close() }
+        try reader.rewind()
+        XCTAssertNoThrow(try engine.verify(reader: reader, imageSize: UInt64(payload.count),
+                                           expectedHash: WriteEngine.sha256(of: hashed),
+                                           isCancelled: { false }, progress: { _ in }))
+    }
+
     func testWriteThenVerifyAgainstHdiutilDevice() throws {
         // 8 MiB image written into a 16 MB device.
         let payload = Data((0..<(8 * 1024 * 1024)).map { UInt8($0 % 251) })

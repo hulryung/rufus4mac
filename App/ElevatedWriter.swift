@@ -1,11 +1,13 @@
 import Foundation
 import Combine
-import CryptoKit
+import DiskDiscovery
+import RufusCore
+import SystemTools
 
-/// Writes an image to a removable disk using Apple's `authopen` (setuid-root, entitled
-/// to open removable volumes on behalf of the responsible app). This avoids a persistent
-/// privileged helper and Full Disk Access: the app is the responsible process, so the user
-/// gets an inline authorization prompt rather than a manual settings step.
+/// Writes an image to a removable disk. Apple's `authopen` (setuid-root, entitled to open removable
+/// volumes on behalf of the responsible app) opens the device and passes the descriptor to the app.
+/// This avoids a persistent privileged helper and Full Disk Access: the app is the responsible
+/// process, so the user gets an inline authorization prompt rather than a manual settings step.
 @MainActor
 final class ElevatedWriter: NSObject, ObservableObject {
     @Published var phase: String = ""
@@ -17,124 +19,93 @@ final class ElevatedWriter: NSObject, ObservableObject {
     private var work: Task<Void, Never>?
     @Published var cancellationRequested = false
     func cancel() { guard isRunning else { return }; cancellationRequested = true; work?.cancel() }
-    private let chunkSize = 4 * 1024 * 1024
-    private let authopen = "/usr/libexec/authopen"
 
-    func startWrite(imagePath: String, bsdName: String, sha256Base64: String, verify: Bool) {
+    nonisolated static let cancelledText = "Task cancelled. The USB may be incomplete. Eject it in Finder before unplugging, and recreate the media before using it."
+
+    func startWrite(imagePath: String, disk: DiskInfo, sha256Base64: String, verify: Bool) {
         phase = "preparing"; fraction = 0; finished = false; isRunning = true; errorText = nil
-        let total = ((try? FileManager.default.attributesOfItem(atPath: imagePath))?[.size]
-                     as? NSNumber)?.uint64Value ?? 0
         cancellationRequested = false
         work = Task.detached { [weak self] in
             guard let self else { return }
-            await self.run(imagePath: imagePath, bsdName: bsdName,
-                            expectedBase64: sha256Base64, total: total, verify: verify)
+            do {
+                try await self.run(imagePath: imagePath, disk: disk,
+                                   expectedBase64: sha256Base64, verify: verify)
+                await self.finish(error: nil)
+            } catch {
+                let cancelled = Task.isCancelled || error is CancellationError || error as? WriteError == .cancelled
+                await self.finish(error: cancelled ? Self.cancelledText : Self.describe(error))
+            }
         }
     }
 
-    private nonisolated func set(phase: String? = nil, fraction: Double? = nil) async {
-        await MainActor.run {
-            if let phase { self.phase = phase }
-            if let fraction { self.fraction = fraction }
+    private nonisolated static func describe(_ error: Error) -> String {
+        switch error as? WriteError {
+        case .verificationMismatch: return "Verification failed (data mismatch)."
+        case .writeFailed(let code): return "Write failed: \(String(cString: strerror(code)))"
+        case .readFailed(let code): return "Read failed: \(String(cString: strerror(code)))"
+        default: return "\(error)"
         }
     }
-    private nonisolated func fail(_ msg: String) async {
-        await MainActor.run { self.errorText = msg; self.finished = true; self.isRunning = false }
-    }
-    private nonisolated func done() async {
-        await MainActor.run { self.fraction = 1; self.finished = true; self.isRunning = false }
+
+    private func finish(error: String?) {
+        errorText = error
+        if error == nil { fraction = 1 }
+        finished = true; isRunning = false
     }
 
-    private nonisolated func run(imagePath: String, bsdName: String,
-                                 expectedBase64: String, total: UInt64, verify: Bool) async {
-        if Task.isCancelled { await fail("Task cancelled. The USB may be incomplete. Eject it in Finder before unplugging, and recreate the media before using it."); return }
-        let raw = "/dev/r\(bsdName)"
+    private func set(phase: String, fraction: Double) {
+        guard isRunning else { return }
+        self.phase = phase; self.fraction = fraction
+    }
+
+    private nonisolated func run(imagePath: String, disk: DiskInfo, expectedBase64: String, verify: Bool) async throws {
+        try Task.checkCancellation()
+        let source = try FileImageSource(url: URL(fileURLWithPath: imagePath))
+        defer { source.close() }
 
         // 1) Unmount the whole disk (removable media unmounts without root).
-        if let err = Self.runProcess("/usr/sbin/diskutil", ["unmountDisk", "/dev/\(bsdName)"]) {
-            await fail("Could not unmount disk: \(err)"); return
+        guard DiskDiscovery.isStillAttached(disk) else { throw TargetChangedError() }
+        let unmount = try SystemProcessRunner().run("/usr/sbin/diskutil", ["unmountDisk", disk.devicePath])
+        guard unmount.status == 0 else {
+            throw AuthorizedDeviceError(message: "Could not unmount disk: \(unmount.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
 
-        if Task.isCancelled { await fail("Task cancelled. The USB may be incomplete. Eject it in Finder before unplugging, and recreate the media before using it."); return }
-        // 2) Write: stream the (sector-padded) image into `authopen -w <raw>`.
+        // 2) Open the device. The password prompt can stay open for a long time, so check the disk
+        //    again before the first byte. An open descriptor cannot move to another disk.
+        let descriptor = try AuthorizedDevice.open(path: disk.rawDevicePath, isCancelled: { Task.isCancelled })
+        guard AuthorizedDevice.descriptor(descriptor, matches: disk.rawDevicePath),
+              DiskDiscovery.isStillAttached(disk) else {
+            close(descriptor)
+            throw TargetChangedError()
+        }
+        // The writer closes its copy. The original stays open for the check, so macOS cannot mount
+        // the new volumes and change them first.
+        let writerDescriptor = dup(descriptor)
+        let reader = try DeviceBlockReader(fileDescriptor: descriptor)
+        defer { reader.close() }
+        guard writerDescriptor >= 0 else { throw WriteError.deviceOpenFailed(errno: errno) }
+        let writer = DeviceBlockWriter(fileDescriptor: writerDescriptor)
+
+        // 3) Write.
         await set(phase: "writing", fraction: 0)
-        let auth = Process()
-        auth.executableURL = URL(fileURLWithPath: authopen)
-        auth.arguments = ["-w", raw]
-        let stdinPipe = Pipe(); auth.standardInput = stdinPipe
-        let errPipe = Pipe(); auth.standardError = errPipe
-        do { try auth.run() } catch { await fail("authopen launch failed: \(error)"); return }
-
-        guard let src = FileHandle(forReadingAtPath: imagePath) else {
-            try? stdinPipe.fileHandleForWriting.close(); auth.terminate()
-            await fail("Cannot read image file."); return
-        }
-        let w = stdinPipe.fileHandleForWriting
-        var written: UInt64 = 0
-        do {
-            while true {
-                try Task.checkCancellation()
-                let chunk = try src.read(upToCount: chunkSize) ?? Data()
-                if chunk.isEmpty { break }
-                try w.write(contentsOf: chunk)
-                written += UInt64(chunk.count)
-                await set(fraction: total == 0 ? 0 : Double(written) / Double(total))
-            }
-            // Raw devices require whole-sector writes; pad the final partial sector.
-            let rem = Int(written % 512)
-            if rem != 0 { try w.write(contentsOf: Data(count: 512 - rem)) }
-            try w.close()
-        } catch {
-            try? w.close(); try? src.close(); auth.waitUntilExit()
-            await fail(Task.isCancelled ? "Task cancelled. The USB may be incomplete. Eject it in Finder before unplugging, and recreate the media before using it." : "Write failed: \(error)"); return
-        }
-        try? src.close()
-        auth.waitUntilExit()
-        if auth.terminationStatus != 0 {
-            let e = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            await fail("authopen write failed (exit \(auth.terminationStatus)): "
-                       + e.trimmingCharacters(in: .whitespacesAndNewlines))
-            return
+        let engine = WriteEngine()
+        try engine.write(source: source, to: writer, isCancelled: { Task.isCancelled }) { p in
+            Task { await self.set(phase: "writing", fraction: p.fraction) }
         }
 
-        if Task.isCancelled { await fail("Task cancelled. The USB may be incomplete. Eject it in Finder before unplugging, and recreate the media before using it."); return }
-        // 3) Verify (optional): read back `total` bytes via `authopen <raw>` and compare SHA-256.
-        guard verify, let expected = Data(base64Encoded: expectedBase64) else { await done(); return }
+        // 4) Verify (optional): read the image back and compare SHA-256.
+        guard verify else { return }
+        guard let expected = Data(base64Encoded: expectedBase64) else { throw WriteError.invalidExpectedHash }
         await set(phase: "verifying", fraction: 0)
-        let vr = Process()
-        vr.executableURL = URL(fileURLWithPath: authopen)
-        vr.arguments = [raw]   // read mode: device contents -> stdout
-        let outPipe = Pipe(); vr.standardOutput = outPipe
-        vr.standardError = Pipe()
-        do { try vr.run() } catch { await fail("verify launch failed: \(error)"); return }
-        let rfh = outPipe.fileHandleForReading
-        var hasher = SHA256(); var readBytes: UInt64 = 0
-        while readBytes < total {
-            if Task.isCancelled { break }
-            let want = Int(min(UInt64(chunkSize), total - readBytes))
-            let data = (try? rfh.read(upToCount: want)) ?? Data()
-            if data.isEmpty { break }
-            hasher.update(data: data)
-            readBytes += UInt64(data.count)
-            await set(fraction: Double(readBytes) / Double(total))
+        try reader.rewind()
+        try engine.verify(reader: reader, imageSize: source.size, expectedHash: expected,
+                          isCancelled: { Task.isCancelled }) { p in
+            Task { await self.set(phase: "verifying", fraction: p.fraction) }
         }
-        vr.terminate(); vr.waitUntilExit()
-        if Task.isCancelled { await fail("Task cancelled. The USB may be incomplete. Eject it in Finder before unplugging, and recreate the media before using it."); return }
-        if readBytes < total || Data(hasher.finalize()) != expected {
-            await fail("Verification failed (data mismatch)."); return
-        }
-        await done()
     }
+}
 
-    /// Run a process to completion; returns nil on success or an error string on failure.
-    private nonisolated static func runProcess(_ launch: String, _ args: [String]) -> String? {
-        let p = Process(); p.executableURL = URL(fileURLWithPath: launch); p.arguments = args
-        let err = Pipe(); p.standardError = err; p.standardOutput = Pipe()
-        do { try p.run(); p.waitUntilExit() } catch { return "\(error)" }
-        if p.terminationStatus != 0 {
-            return String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(p.terminationStatus)"
-        }
-        return nil
-    }
+/// The disk changed between the review and the erase step.
+struct TargetChangedError: Error, CustomStringConvertible {
+    var description: String { "The selected USB changed before the erase step. No data was erased. Select the USB again." }
 }

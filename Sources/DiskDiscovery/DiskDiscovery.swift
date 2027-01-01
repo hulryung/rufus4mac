@@ -5,7 +5,8 @@ import IOKit
 public enum DiskDiscovery {
     /// Enumerate whole disks that are removable/ejectable (USB sticks, SD cards),
     /// excluding internal/system disks. Returns whole-disk entries only (no slices).
-    public static func removableDisks() -> [DiskInfo] {
+    /// Disk images are not USB drives, so they are left out unless a test asks for them.
+    public static func removableDisks(includingDiskImages: Bool = false) -> [DiskInfo] {
         guard let session = DASessionCreate(kCFAllocatorDefault) else { return [] }
 
         var results: [DiskInfo] = []
@@ -30,6 +31,9 @@ public enum DiskDiscovery {
             let ejectable = (desc[kDADiskDescriptionMediaEjectableKey as String] as? Bool) ?? false
             let isInternal = (desc[kDADiskDescriptionDeviceInternalKey as String] as? Bool) ?? false
             guard (removable || ejectable) && !isInternal else { continue }
+            guard includingDiskImages || !isDiskImage(desc) else { continue }
+            // An APFS container appears as a second whole disk. The physical disk is the target.
+            guard !hasParentMedia(service) else { continue }
 
             let size = (desc[kDADiskDescriptionMediaSizeKey as String] as? NSNumber)?.uint64Value ?? 0
             let vendor = (desc[kDADiskDescriptionDeviceVendorKey as String] as? String) ?? ""
@@ -38,11 +42,70 @@ public enum DiskDiscovery {
 
             var registryID: UInt64 = 0
             let hasRegistryID = IORegistryEntryGetRegistryEntryID(service, &registryID) == KERN_SUCCESS
+            let contents = volumes(on: service, session: session)
             results.append(DiskInfo(bsdName: bsdName, model: model.isEmpty ? "Disk" : model,
                                     sizeBytes: size, isRemovable: removable,
-                                    registryID: hasRegistryID ? registryID : nil))
+                                    registryID: hasRegistryID ? registryID : nil,
+                                    volumeNames: contents.names, isBackupDisk: contents.isBackup))
         }
         return results
+    }
+
+    /// True if `disk` is still the same attachment. macOS can give its BSD name to another disk.
+    /// Call this immediately before an erase or a raw write.
+    public static func isStillAttached(_ disk: DiskInfo, includingDiskImages: Bool = false) -> Bool {
+        disk.registryID != nil && removableDisks(includingDiskImages: includingDiskImages).contains(disk)
+    }
+
+    private static func isDiskImage(_ description: [String: Any]) -> Bool {
+        let bus = description[kDADiskDescriptionDeviceProtocolKey as String] as? String
+        let model = description[kDADiskDescriptionDeviceModelKey as String] as? String
+        return bus == "Virtual Interface" || bus == "Disk Image" || model == "Disk Image"
+    }
+
+    private static func hasParentMedia(_ service: io_object_t) -> Bool {
+        var found = false
+        forEachRelative(of: service, options: kIORegistryIterateRecursively | kIORegistryIterateParents) {
+            if IOObjectConformsTo($0, "IOMedia") != 0 { found = true }
+        }
+        return found
+    }
+
+    /// Volume names below a whole disk, and whether one of them is a Time Machine backup.
+    private static func volumes(on whole: io_object_t, session: DASession) -> (names: [String], isBackup: Bool) {
+        var names: [String] = []
+        var isBackup = false
+        let hiddenRoles: Set<String> = ["Preboot", "Recovery", "VM", "Update"]
+        forEachRelative(of: whole, options: kIORegistryIterateRecursively) { child in
+            guard let bsdName = stringProperty(child, "BSD Name") else { return }
+            let roles = IORegistryEntryCreateCFProperty(child, "Role" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String] ?? []
+            if roles.contains("Backup") { isBackup = true }
+            guard hiddenRoles.isDisjoint(with: roles),
+                  let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, bsdName),
+                  let description = DADiskCopyDescription(disk) as? [String: Any],
+                  let name = description[kDADiskDescriptionVolumeNameKey as String] as? String,
+                  !name.isEmpty, name != "EFI" else { return }
+            if !names.contains(name) { names.append(name) }
+            if let mount = description[kDADiskDescriptionVolumePathKey as String] as? URL,
+               FileManager.default.fileExists(atPath: mount.appendingPathComponent("Backups.backupdb").path) {
+                isBackup = true
+            }
+        }
+        return (names, isBackup)
+    }
+
+    private static func forEachRelative(of service: io_object_t, options: Int, _ body: (io_object_t) -> Void) {
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryCreateIterator(service, kIOServicePlane, IOOptionBits(options), &iterator)
+            == KERN_SUCCESS else { return }
+        defer { IOObjectRelease(iterator) }
+        var entry = IOIteratorNext(iterator)
+        while entry != 0 {
+            body(entry)
+            IOObjectRelease(entry)
+            entry = IOIteratorNext(iterator)
+        }
     }
 
     private static func stringProperty(_ service: io_object_t, _ key: String) -> String? {

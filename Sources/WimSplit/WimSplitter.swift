@@ -33,16 +33,16 @@ public struct WimSplitter: Sendable {
         let src = try FileHandle(forReadingFrom: URL(fileURLWithPath: wimPath))
         defer { try? src.close() }
 
-        let header = try WimHeader(parsing: try Self.read(src, at: 0, count: WimHeader.byteCount))
+        let header = try WimHeader(parsing: try Self.read(src, at: 0, count: UInt64(WimHeader.byteCount)))
         guard header.totalParts == 1 else {
             throw WimError("\(wimPath) is already split (part \(header.partNumber) of \(header.totalParts))")
         }
         guard !header.blobTable.isAbsent else { throw WimError("\(wimPath) has no blob table") }
 
         let blobs = try Self.parseBlobTable(try Self.read(src, at: header.blobTable.offset,
-                                                          count: Int(header.blobTable.size)))
+                                                          count: header.blobTable.size))
         try Self.rejectSolid(header: header, blobs: blobs)
-        let xml = try Self.read(src, at: header.xmlData.offset, count: Int(header.xmlData.size))
+        let xml = try Self.read(src, at: header.xmlData.offset, count: header.xmlData.size)
         let plan = try plan(blobs: blobs, xmlSize: UInt64(xml.count))
 
         // One GUID for the whole set — that is what marks the parts as belonging together, and it
@@ -188,13 +188,13 @@ public struct WimSplitter: Sendable {
     public static func validatePart(at path: String) throws {
         let fh = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
         defer { try? fh.close() }
-        let header = try WimHeader(parsing: try read(fh, at: 0, count: WimHeader.byteCount))
+        let header = try WimHeader(parsing: try read(fh, at: 0, count: UInt64(WimHeader.byteCount)))
         guard header.partNumber >= 1, header.totalParts >= header.partNumber else {
             throw WimError("\((path as NSString).lastPathComponent) claims to be part \(header.partNumber) of \(header.totalParts)")
         }
-        let table = try read(fh, at: header.blobTable.offset, count: Int(header.blobTable.size))
+        let table = try read(fh, at: header.blobTable.offset, count: header.blobTable.size)
         _ = try parseBlobTable(table)
-        _ = try read(fh, at: header.xmlData.offset, count: Int(header.xmlData.size))
+        _ = try read(fh, at: header.xmlData.offset, count: header.xmlData.size)
     }
 
     /// Refuse a solid (ESD-style) WIM.
@@ -242,9 +242,19 @@ public struct WimSplitter: Sendable {
         return [u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7, u.8, u.9, u.10, u.11, u.12, u.13, u.14, u.15]
     }
 
-    static func read(_ fh: FileHandle, at offset: UInt64, count: Int) throws -> [UInt8] {
+    /// Tables and XML in real images are far smaller than this.
+    static let maximumTableBytes: UInt64 = 256 << 20
+
+    /// Read a header, table or XML block. The sizes come from the file, so check them first.
+    static func read(_ fh: FileHandle, at offset: UInt64, count: some BinaryInteger) throws -> [UInt8] {
+        let count = UInt64(count)
+        let fileSize = try fh.seekToEnd()
+        guard count <= maximumTableBytes, offset <= fileSize, count <= fileSize - offset else {
+            throw WimError("a \(count)-byte block at offset \(offset) is not valid in a \(fileSize)-byte file")
+        }
+        guard count > 0 else { return [] }
         try fh.seek(toOffset: offset)
-        guard let d = try fh.read(upToCount: count), d.count == count else {
+        guard let d = try fh.read(upToCount: Int(count)), d.count == Int(count) else {
             throw WimError("could not read \(count) bytes at offset \(offset)")
         }
         return Array(d)

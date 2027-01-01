@@ -72,6 +72,23 @@ final class DownloadIntegrationTests: XCTestCase, @unchecked Sendable {
         } catch let error as DownloadHTTPError { XCTAssertEqual(error.status, 404) }
         XCTAssertEqual(server.requestCount, 1)
     }
+    func testADownloadOverTheLimitIsStoppedAndNotRetried() async throws {
+        let server = try DownloadServer(); defer { server.stop() }
+        let port = try await server.start()
+        do {
+            _ = try await DownloadClient.download(URL(string: "http://127.0.0.1:\(port)/large")!,
+                                                  maximumBytes: 1000, progress: { _, _ in })
+            XCTFail("A download over the limit succeeded")
+        } catch let error as DownloadTooLargeError { XCTAssertEqual(error.limit, 1000) }
+        XCTAssertEqual(server.requestCount, 1)
+    }
+    func testADownloadAtTheLimitSucceeds() async throws {
+        let server = try DownloadServer(); defer { server.stop() }
+        let port = try await server.start()
+        let (file, _) = try await DownloadClient.download(URL(string: "http://127.0.0.1:\(port)/exact")!,
+                                                          maximumBytes: 1048576, progress: { _, _ in })
+        try FileManager.default.removeItem(at: file)
+    }
     func testCancelAnActiveDownload() async throws {
         let server = try DownloadServer(); defer { server.stop() }
         let port = try await server.start()

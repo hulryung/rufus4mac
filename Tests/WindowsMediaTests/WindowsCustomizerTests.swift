@@ -40,6 +40,34 @@ final class WindowsCustomizerTests: XCTestCase {
         XCTAssertFalse(xml.contains("<UILanguage>en-US</UILanguage>"))
         XCTAssertTrue(xml.contains("<UserLocale>en-US</UserLocale>"))
     }
+    /// The old code wrote through a link and emptied the file it pointed to.
+    func testALinkIsReplacedAndItsTargetIsNotTouched() throws {
+        let fm = FileManager.default
+        let usb = try tmpUSB(); defer { try? fm.removeItem(at: usb) }
+        let victim = usb.appendingPathComponent("victim.txt")
+        try Data("keep".utf8).write(to: victim)
+        for name in ["sources/appraiserres.dll", "autounattend.xml"] {
+            try fm.createSymbolicLink(at: usb.appendingPathComponent(name), withDestinationURL: victim)
+        }
+        try WindowsCustomizer.apply(usbRoot: usb.path, options: .init(bypassWin11: true))
+        XCTAssertEqual(try String(contentsOf: victim, encoding: .utf8), "keep")
+        for name in ["sources/appraiserres.dll", "autounattend.xml"] {
+            let type = try fm.attributesOfItem(atPath: usb.appendingPathComponent(name).path)[.type]
+            XCTAssertEqual(type as? FileAttributeType, .typeRegular, name)
+        }
+    }
+    func testTheAnswerFileNamesTheProcessorOfTheImage() throws {
+        let options = WindowsCustomization(bypassWin11: true, localAccountUsername: "joe", skipPrivacy: true,
+                                           regionLocale: "en-US", disableBitLocker: true)
+        for architecture in [WindowsArchitecture.amd64, .arm64, .x86] {
+            let xml = try XCTUnwrap(UnattendBuilder.build(options, architecture: architecture))
+            let total = xml.components(separatedBy: "processorArchitecture=").count - 1
+            let matching = xml.components(separatedBy: "processorArchitecture=\"\(architecture.rawValue)\"").count - 1
+            XCTAssertEqual(total, 4)
+            XCTAssertEqual(matching, total)
+            XCTAssertNoThrow(try XMLDocument(xmlString: xml))
+        }
+    }
     func testEmptyOptionsWritesNothing() throws {
         let fm = FileManager.default
         let usb = try tmpUSB(); defer { try? fm.removeItem(at: usb) }

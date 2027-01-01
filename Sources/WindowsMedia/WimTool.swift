@@ -1,9 +1,11 @@
 import Foundation
 import SystemTools
+import WimSplit
 
-public struct WimToolError: Error, CustomStringConvertible {
+public struct WimToolError: LocalizedError, CustomStringConvertible {
     public let message: String
     public var description: String { message }
+    public var errorDescription: String? { message }
 }
 
 public struct WimTool: WimSplitting {
@@ -14,12 +16,14 @@ public struct WimTool: WimSplitting {
         self.runner = runner; self.imagexPath = imagexPath
     }
 
-    /// Locate `wimlib-imagex`: bundled in the app first, then a dev Homebrew path.
-    /// Returns nil if not found.
-    public static func locateImagex(bundledDir: String?) -> String? {
+    /// Locate `wimlib-imagex` in the app. Returns nil if not found.
+    ///
+    /// Homebrew folders are writable by the user, so a release build must not run a tool from them.
+    /// Only a debug build sets `allowHomebrew`.
+    public static func locateImagex(bundledDir: String?, allowHomebrew: Bool = false) -> String? {
         var candidates: [String] = []
         if let d = bundledDir { candidates.append("\(d)/wimlib-imagex") }
-        candidates += ["/opt/homebrew/bin/wimlib-imagex", "/usr/local/bin/wimlib-imagex"]
+        if allowHomebrew { candidates += ["/opt/homebrew/bin/wimlib-imagex", "/usr/local/bin/wimlib-imagex"] }
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
@@ -56,6 +60,36 @@ public struct WimTool: WimSplitting {
     public var name: String { "wimlib-imagex" }
 
     public func validatePart(at path: String) throws { try info(wim: path) }
+
+    /// wimlib compresses resources that the source stores without compression, so its parts do not
+    /// have the same bytes as the source. `verify` decompresses each resource and checks its SHA-1.
+    /// `checkResources` makes sure that those SHA-1 values are the ones in the source image.
+    public func verifyParts(_ parts: [String], source: String, onRead: (UInt64) -> Void) throws {
+        guard let first = parts.first else { throw WimToolError(message: "There are no parts to check.") }
+        try WimSplitter.checkResources(parts: parts, withSource: source)
+        let size = parts.reduce(UInt64(0)) {
+            $0 + (((try? FileManager.default.attributesOfItem(atPath: $1))?[.size] as? NSNumber)?.uint64Value ?? 0)
+        }
+        var reported: UInt64 = 0
+        let pattern = (first as NSString).deletingPathExtension + "*.swm"
+        let r = try runner.run(imagexPath, ["verify", first, "--ref=\(pattern)"]) { chunk in
+            guard let fraction = Self.verifyFraction(chunk) else { return }
+            let done = UInt64(fraction * Double(size))
+            if done > reported { onRead(done - reported); reported = done }
+        }
+        if r.status != 0 {
+            throw WimToolError(message: "The split Windows image on the USB is damaged (\(r.status)): \(r.stderr)")
+        }
+    }
+
+    /// Read the percentage from `Verifying file data: 7 GiB of 15 GiB (46%) done`.
+    static func verifyFraction(_ chunk: String) -> Double? {
+        guard let line = chunk.split(whereSeparator: { $0 == "\r" || $0 == "\n" })
+                .last(where: { $0.contains("Verifying file data") && $0.contains("%)") }),
+              let start = line.lastIndex(of: "("), let end = line.lastIndex(of: "%"), start < end,
+              let percent = Double(line[line.index(after: start)..<end]) else { return nil }
+        return min(percent / 100, 1)
+    }
 
     /// `wimlib-imagex info <wim>`. A WIM keeps its XML data and integrity table at the end of the
     /// file, so this reads back the tail of each part and fails on a truncated one — the cheap way

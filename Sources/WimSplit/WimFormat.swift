@@ -5,10 +5,11 @@
 
 import Foundation
 
-public struct WimError: Error, CustomStringConvertible, Equatable {
+public struct WimError: LocalizedError, CustomStringConvertible, Equatable {
     public let message: String
     public init(_ message: String) { self.message = message }
     public var description: String { message }
+    public var errorDescription: String? { message }
 }
 
 /// Where a resource lives in the file and how big it is. 24 bytes:

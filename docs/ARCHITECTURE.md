@@ -27,8 +27,9 @@ rufus4mac picks a path based on the selected image:
 │  • pick image, pick USB disk  │
 │  • SHA-256 the source         │
 │  • diskutil unmountDisk       │   (removable media unmounts without root)
-│  • stream image ──▶ authopen  │   /usr/libexec/authopen -w /dev/rdiskN
-│  • read back ◀── authopen     │   verify SHA-256
+│  • get descriptor ◀─ authopen │   authopen -stdoutpipe -o 2 /dev/rdiskN
+│  • check the disk again       │   IORegistry ID and device number
+│  • write, then read back      │   verify SHA-256
 └──────────────────────────────┘
 ```
 
@@ -38,6 +39,12 @@ removable volumes on behalf of the **responsible app**. Because rufus4mac is tha
 (and declares `NSRemovableVolumesUsageDescription`), the user gets a standard authorization prompt
 instead of a Full Disk Access settings trip. The write is sector-padded to satisfy raw devices;
 verification reads the device back and compares hashes.
+
+`AuthorizedDevice` uses `authopen -stdoutpipe`. `authopen` opens the device and passes the open
+descriptor to the app over a socket. The app then checks that the BSD name still belongs to the same
+attachment, because the password prompt can stay open for a long time. No byte is written before this
+check. A declined prompt is a normal error. The app reads the image back through the same descriptor,
+so the user sees one prompt, and macOS cannot mount and change the new volumes before the check.
 
 **Why not a privileged `SMAppService` daemon?** On macOS 26 a background daemon (and an
 `osascript`-elevated root process) is denied raw-disk access — `open()` returns `EPERM` even for
@@ -181,6 +188,20 @@ its XML data at the *end* of the file, so that call fails on a part whose tail n
 device. `WindowsWriter` likewise surfaces a failed `diskutil eject` instead of reporting a clean
 finish, since an unejected volume may still hold unflushed data.
 
+A size check cannot find changed data. When **Verify after writing** is on, `WindowsMediaJob` also
+compares contents. `copyFile` hashes each source file while it copies. The job then unmounts and
+mounts the volume, which removes its files from the memory cache, and hashes what the USB stored.
+Split parts have no source file to compare with. `checkResources` makes sure that the parts hold the
+same set of SHA-1 values as the source. The data check depends on the splitter. `WimSplitter` copies
+resources without a change, so `compare` compares their bytes with the source. wimlib compresses
+resources that the source stores without compression, so its bytes can differ. `WimTool` thus uses
+`wimlib-imagex verify`, which decompresses each resource and checks its SHA-1.
+
+`WindowsMediaJob` is the complete pipeline. The app and the tests run the same code. It checks the
+target disk immediately before the erase. `fileList` refuses an image that contains a link, because
+a link can point to a file on the Mac. `WindowsCustomizer` removes an old file before it creates the
+new one, so it never writes through a link.
+
 Design: `docs/superpowers/specs/2026-06-01-rufus4mac-phase2-windows-design.md`.
 
 ### Format mode
@@ -208,7 +229,8 @@ Design: `docs/superpowers/specs/2026-06-01-rufus4mac-phase3-format-design.md`.
 Package.swift            Swift package: the pure-logic core (no Xcode needed)
 Sources/RufusCore/       WriteEngine, device/file block I/O, SHA-256 verify, Checksums (MD5/SHA-1/SHA-256)
 Sources/DiskDiscovery/   removableDisks() (boot disk excluded), unmountDisk(), DiskInfo
-Sources/SystemTools/     ProcessRunner / ProcessResult / SystemProcessRunner (shared)
+Sources/SystemTools/     ProcessRunner, DownloadClient, AuthorizedDevice (shared)
+Sources/DescriptorPassing/  C helper that receives a descriptor from authopen
 Sources/WindowsMedia/    ISOInspector, WimTool, WindowsUSBWriter, Win11Bypass
 Sources/DiskFormat/      FormatOptions, DiskFormatter (diskutil quick format)
 Sources/TestSupport/     hdiutil-backed test fixtures
@@ -227,8 +249,15 @@ docs/                    architecture, manual test checklist, design specs & pla
 Core library (no Xcode required):
 
 ```sh
-swift test            # 53 tests
+swift test
 swift build
+```
+
+Some tests need `wimlib-imagex`. Install it with Homebrew, or set `RUFUS_WIMLIB` to its path. To
+test the complete Windows job with a real ISO on a disk image, set `RUFUS_WINDOWS_ISO`:
+
+```sh
+RUFUS_WINDOWS_ISO=~/Downloads/windows.iso swift test --filter testARealWindowsImage
 ```
 
 App (Xcode 26 / xcodegen):

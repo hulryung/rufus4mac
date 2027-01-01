@@ -44,6 +44,10 @@ final class WimToolTests: XCTestCase {
         XCTAssertNil(WimTool.splitFraction("Finished splitting \"install.wim\""))
         XCTAssertNil(WimTool.splitFraction(""))
     }
+    func testVerifyFractionReadsThePercentage() {
+        XCTAssertEqual(WimTool.verifyFraction("Verifying file data: 7 GiB of 15 GiB (46%) done\rVerifying file data: 8 GiB of 15 GiB (53%) done"), 0.53)
+        XCTAssertNil(WimTool.verifyFraction("Verifying metadata for image 1 of 10"))
+    }
     func testSplitFractionIsClampedToOne() {
         XCTAssertEqual(WimTool.splitFraction("2000 MiB of 1000 MiB"), 1)
     }
@@ -55,6 +59,17 @@ final class WimToolTests: XCTestCase {
             .split(wim: "/m/install.wim", outFirstSWM: "/u/install.swm", chunkMB: 4000,
                    progress: { seen.append($0) })
         XCTAssertEqual(seen, [0.25])
+    }
+
+    /// Homebrew folders are writable by the user. A release build must use only the bundled tool.
+    func testLocateUsesOnlyTheBundledToolByDefault() throws {
+        XCTAssertNil(WimTool.locateImagex(bundledDir: "/no/such/folder"))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("w-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tool = dir.appendingPathComponent("wimlib-imagex").path
+        FileManager.default.createFile(atPath: tool, contents: nil, attributes: [.posixPermissions: 0o755])
+        XCTAssertEqual(WimTool.locateImagex(bundledDir: dir.path), tool)
     }
 
     func testSplitThrowsOnNonZeroStatus() {

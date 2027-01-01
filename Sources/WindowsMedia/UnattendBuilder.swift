@@ -3,7 +3,8 @@ import Foundation
 /// Composes a single `autounattend.xml` from the selected `WindowsCustomization` options.
 /// Returns nil when nothing is selected.
 public enum UnattendBuilder {
-    public static func build(_ o: WindowsCustomization) -> String? {
+    public static func build(_ o: WindowsCustomization,
+                             architecture: WindowsArchitecture = .amd64) -> String? {
         if o.isEmpty { return nil }
         let hasAccount = !(o.localAccountUsername ?? "").isEmpty
 
@@ -24,12 +25,16 @@ public enum UnattendBuilder {
             passes.append(settings("oobeSystem", [shellSetupComponent(o, hasAccount: hasAccount)]))
         }
 
-        return """
+        let xml = """
         <?xml version="1.0" encoding="utf-8"?>
         <unattend xmlns="urn:schemas-microsoft-com:unattend">
         \(passes.joined(separator: "\n"))
         </unattend>
         """
+        // Setup ignores a component for another processor. User text is XML-escaped, so it cannot
+        // contain this attribute.
+        return xml.replacingOccurrences(of: "processorArchitecture=\"amd64\"",
+                                        with: "processorArchitecture=\"\(architecture.rawValue)\"")
     }
 
     private static func xmlEscape(_ s: String) -> String {

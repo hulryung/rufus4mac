@@ -22,6 +22,16 @@ final class ISOInspectorTests: XCTestCase {
         XCTAssertEqual(d.installImageSizeBytes, 1000)
     }
 
+    func testFindsTheProcessorFromTheBootFile() throws {
+        for (file, expected) in [("bootx64.efi", WindowsArchitecture.amd64), ("bootaa64.efi", .arm64), ("bootia32.efi", .x86)] {
+            let root = try makeTree(["sources/install.wim": 1000, "efi/boot/\(file)": 10])
+            defer { try? FileManager.default.removeItem(at: root) }
+            let d = ISOInspector.detectWindows(atMountedRoot: root.path)
+            XCTAssertTrue(d.isWindows, file)
+            XCTAssertEqual(d.architecture, expected)
+        }
+    }
+
     func testDetectsInstallEsd() throws {
         let root = try makeTree(["sources/install.esd": 500, "efi/boot/bootx64.efi": 10])
         defer { try? FileManager.default.removeItem(at: root) }

@@ -20,6 +20,17 @@ public final class DeviceBlockReader: BlockReader, @unchecked Sendable {
         self.fd = fd
     }
 
+    /// Take ownership of an open descriptor and read from its start.
+    public init(fileDescriptor: Int32) throws {
+        self.fd = fileDescriptor
+        do { try rewind() } catch { close(); throw error }
+    }
+
+    /// Go back to the first byte. A copy made with `dup` shares the position, so do this after a write.
+    public func rewind() throws {
+        guard lseek(fd, 0, SEEK_SET) == 0 else { throw WriteError.readFailed(errno: errno) }
+    }
+
     public func read(maxLength: Int) throws -> Data {
         var buf = [UInt8](repeating: 0, count: maxLength)
         let n = buf.withUnsafeMutableBytes { Foundation.read(fd, $0.baseAddress, maxLength) }
