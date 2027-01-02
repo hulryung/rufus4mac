@@ -315,6 +315,8 @@ xcodebuild -project rufus4mac.xcodeproj -scheme RufusApp \
 - [Driver catalog format](docs/driver-catalogs.md)
 - [Manual verification checklist](docs/manual-test-checklist.md)
 
-The source tree does not yet declare a project-wide license. The built-in WimSplit module has its
-own [MIT license](Sources/WimSplit/LICENSE). Releases bundle [wimlib](https://wimlib.net/); its upstream
+## License
+
+rufus4mac is released under the [MIT license](LICENSE). Releases also bundle
+[wimlib](https://wimlib.net/), a separate program under its own licenses (GPLv3+ and LGPLv3+); its
 license notices are included in the app's `Contents/Resources/wimlib` directory.
